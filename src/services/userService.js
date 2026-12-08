@@ -150,7 +150,7 @@ class UserService {
     try {
       const response = await fetch(`${this.userApiBaseUrl}/internal/safety/blocks/check-batch`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Frenzo-Internal-Key': process.env.FZ_INTERNAL_API_KEY || '' },
         body: JSON.stringify({
           userId,
           candidateUserIds: [candidateUserId],
@@ -174,7 +174,10 @@ class UserService {
     if (!userId) return null;
 
     try {
-      const response = await fetch(`${this.userApiBaseUrl}/internal/users/${userId}/summary`);
+      const response = await fetch(${this.userApiBaseUrl}/internal/users//summary, {
+        headers: { 'X-Frenzo-Internal-Key': process.env.FZ_INTERNAL_API_KEY || '' },
+        signal: AbortSignal.timeout(5000),
+      });
       if (!response.ok) {
         logger.warn('User profile lookup failed', { userId, status: response.status });
         return null;
@@ -210,7 +213,7 @@ class UserService {
     try {
       const response = await fetch(`${this.userApiBaseUrl}/internal/safety/blocks/check-batch`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'X-Frenzo-Internal-Key': process.env.FZ_INTERNAL_API_KEY || '' },
         body: JSON.stringify({
           userId,
           candidateUserIds: senderIds,

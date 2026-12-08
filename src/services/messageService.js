@@ -21,10 +21,12 @@ class MessageService {
   /**
    * Fetch pending offline messages for user
    */
-  async getPendingMessages(userId) {
+  async getPendingMessages(userId, authorization) {
     logger.debug('Fetching pending messages for user', { userId, apiHost: this.apiHost });
     try {
-      const response = await fetch(`${this.apiHost}/api/messages/pending/${userId}`);
+      const response = await fetch(`${this.apiHost}/api/messages/pending/${userId}`, {
+        headers: { Authorization: authorization }, signal: AbortSignal.timeout(5000),
+      });
       if (response.ok) {
         const messages = await response.json();
         logger.info('Pending messages fetched', { userId, count: messages.length });
@@ -42,13 +44,14 @@ class MessageService {
   /**
    * Save offline message to database
    */
-  async saveOfflineMessage({ sender, receiver, content }) {
+  async saveOfflineMessage({ sender, receiver, content }, authorization) {
     logger.info('Saving offline message', { sender, receiver });
     logger.debug('Saving offline message for receiver', { receiver, apiHost: this.apiHost });
     try {
       const response = await fetch(`${this.apiHost}/api/message`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', Authorization: authorization },
+        signal: AbortSignal.timeout(5000),
         body: JSON.stringify({
           sender,
           recipient: receiver,

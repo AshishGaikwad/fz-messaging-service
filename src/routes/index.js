@@ -10,6 +10,7 @@ const router = express.Router();
 const ExpoTokenController = require('../controllers/expoTokenController');
 const HealthController = require('../controllers/healthController');
 const NotificationController = require('../controllers/notificationController');
+const { ownPushRegistration, requireInternal } = require('../middleware/auth');
 
 /**
  * Initialize routes with Socket.IO instance
@@ -22,12 +23,12 @@ function initializeRoutes(io) {
   router.get('/info', HealthController.getInfo);
 
   // Expo token routes
-  router.post('/register-expo-token', ExpoTokenController.registerExpoToken);
-  router.post('/unregister-expo-token', ExpoTokenController.unregisterExpoToken);
+  router.post('/register-expo-token', ownPushRegistration, ExpoTokenController.registerExpoToken);
+  router.post('/unregister-expo-token', ownPushRegistration, ExpoTokenController.unregisterExpoToken);
 
   // Notification routes
-  router.post('/send-notification', notificationController.sendNotification);
-  router.post('/broadcast-vibe-event', notificationController.broadcastVibeEvent);
+  router.post('/send-notification', requireInternal, notificationController.sendNotification);
+  router.post('/broadcast-vibe-event', requireInternal, notificationController.broadcastVibeEvent);
 
   return router;
 }

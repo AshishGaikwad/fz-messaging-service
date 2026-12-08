@@ -42,14 +42,17 @@ const getMessageNotificationKey = (message = {}, senderId, receiverId) => {
 /**
  * Register all Socket.IO event handlers
  */
+const { allowedChat, validId } = require('../middleware/auth');
+
 function registerSocketHandlers(io) {
   io.on('connection', (socket) => {
+    const { userId, authorization } = socket.data;
     logger.info('Socket connected', { socketId: socket.id });
 
     /**
      * Register user and send pending messages
      */
-    socket.on('register', async (userId) => {
+    socket.on('register', async () => {
       userService.registerUserSocket(userId, socket.id);
 
       const pendingNotifications = notificationService.drainPendingNotifications(userId);
@@ -61,11 +64,10 @@ function registerSocketHandlers(io) {
       }
 
       try {
-        const messages = await messageService.getPendingMessages(userId);
-        const filteredMessages = await userService.filterBlockedMessages(userId, messages);
-        if (filteredMessages.length > 0) {
-          socket.emit('pending_messages', { message: filteredMessages });
-          logger.info('Offline messages delivered', { userId, count: filteredMessages.length });
+        const messages = await messageService.getPendingMessages(userId, authorization);
+        if (messages.length > 0) {
+          socket.emit('pending_messages', { message: messages });
+          logger.info('Offline messages delivered', { userId, count: messages.length });
         }
       } catch (err) {
         logger.error('Failed to fetch offline messages', { userId, error: err.message });
@@ -75,35 +77,38 @@ function registerSocketHandlers(io) {
     /**
      * Handle private messages
      */
-    socket.on('private_message', async ({ toUserId, message }) => {
+    socket.on('private_message', async (payload) => {
+      const { toUserId, message } = payload ?? {};
       logger.info('Private message received', { fromSocketId: socket.id, toUserId });
 
-      if (!toUserId || !message) {
+      if (!validId(toUserId) || !message || typeof message !== 'object') {
         logger.warn('Invalid private message payload', { socketId: socket.id });
         return;
       }
 
-      if (await userService.isBlockedBetween(message.sender, toUserId)) {
-        logger.warn('Blocked private message blocked', { fromUserId: message.sender, toUserId });
+      if (!(await allowedChat(authorization, `/api/messages/allowed/${toUserId}`))) {
         socket.emit('private_message_blocked', {
           toUserId,
-          reason: 'BLOCKED_USER',
+          reason: 'FORBIDDEN',
         });
         return;
       }
 
-      const senderProfile = await userService.getUserProfile(message.sender);
-      const createdAt = new Date(message.timestamp || Date.now()).toISOString();
+      const senderProfile = await userService.getUserProfile(userId);
+      const timestamp = Date.now();
+      const createdAt = new Date(timestamp).toISOString();
+      const conversationId = [userId, String(toUserId)].sort().join('_');
       const enrichedMessage = {
         ...message,
+        sender: userId,
         receiver: toUserId,
-        timestamp: message.timestamp || Date.now(),
+        conversationId,
+        timestamp,
         createdAt,
-        senderName: firstRealName(senderProfile?.fullName, message.senderName) || 'Frenzo user',
-        senderProfileImage: resolveSenderImage(message, senderProfile),
+        senderName: firstRealName(senderProfile?.fullName) || 'Frenzo user',
+        senderProfileImage: resolveSenderImage({}, senderProfile),
         messagePreview: previewText(message.text),
       };
-      const conversationId = enrichedMessage.conversationId || [String(enrichedMessage.sender), String(toUserId)].sort().join('_');
       const notificationKey = getMessageNotificationKey(enrichedMessage, enrichedMessage.sender, toUserId);
       const targetSocketId = userService.getUserSocket(toUserId);
 
@@ -117,7 +122,10 @@ function registerSocketHandlers(io) {
           content: enrichedMessage,
         };
 
-        await messageService.saveOfflineMessage(messageData);
+        if (!(await messageService.saveOfflineMessage(messageData, authorization))) {
+          socket.emit('private_message_blocked', { toUserId, reason: 'DELIVERY_FAILED' });
+          return;
+        }
 
         try {
           const tokens = userService.getUserExpoTokens(toUserId);
@@ -158,34 +166,27 @@ function registerSocketHandlers(io) {
     });
 
     /**
-     * Handle notifications
-     */
-    socket.on('notification', ({ toUserId, message }) => {
-      const targetSocketId = userService.getUserSocket(toUserId);
-      logger.info('Notification event', { toUserId, delivered: !!targetSocketId });
-
-      if (targetSocketId) {
-        io.to(targetSocketId).emit('notification', { from: socket.id, message });
-      }
-    });
-
-    /**
      * Vibe Mode rooms. The matching service owns persistence; this server
      * handles the low-latency fanout to active mobile clients.
      */
-    socket.on('vibe_subscribe', ({ vibeId, sessionId } = {}) => {
-      if (!vibeId && !sessionId) {
+    socket.on('vibe_subscribe', async (payload) => {
+      const { vibeId, sessionId } = payload ?? {};
+      if (!validId(vibeId) || (sessionId != null && !validId(sessionId))) {
         logger.warn('Invalid vibe_subscribe payload', { socketId: socket.id });
         return;
       }
 
+      const search = new URLSearchParams({ vibeId });
+      if (sessionId != null) search.set('sessionId', sessionId);
+      if (!(await allowedChat(authorization, `/api/vibe/participation?${search}`))) return;
       const room = sessionId ? `vibe:session:${sessionId}` : `vibe:${vibeId}`;
       socket.join(room);
       socket.emit('vibe_subscribed', { room, vibeId, sessionId });
       logger.info('Socket joined vibe room', { socketId: socket.id, room });
     });
 
-    socket.on('vibe_unsubscribe', ({ vibeId, sessionId } = {}) => {
+    socket.on('vibe_unsubscribe', (payload) => {
+      const { vibeId, sessionId } = payload ?? {};
       if (!vibeId && !sessionId) return;
 
       const room = sessionId ? `vibe:session:${sessionId}` : `vibe:${vibeId}`;
@@ -197,19 +198,20 @@ function registerSocketHandlers(io) {
      * Temporary Vibe chat messages. These are live-only and are not persisted
      * as normal chat messages when the receiver is offline.
      */
-    socket.on('vibe_message', async ({ toUserId, sessionId, message } = {}) => {
-      if (!toUserId || !sessionId || !message) {
+    socket.on('vibe_message', async (incoming) => {
+      const { toUserId, sessionId, message } = incoming ?? {};
+      if (!validId(toUserId) || !validId(sessionId) || !message || typeof message !== 'object') {
         logger.warn('Invalid vibe message payload', { socketId: socket.id });
         return;
       }
 
       const targetSocketId = userService.getUserSocket(toUserId);
-      if (await userService.isBlockedBetween(message.sender, toUserId)) {
-        logger.warn('Blocked vibe message blocked', { fromUserId: message.sender, toUserId, sessionId });
+      const search = new URLSearchParams({ receiverId: toUserId, sessionId });
+      if (!(await allowedChat(authorization, `/api/vibe/messages/allowed?${search}`))) {
         socket.emit('vibe_message_blocked', {
           toUserId,
           sessionId,
-          reason: 'BLOCKED_USER',
+          reason: 'FORBIDDEN',
         });
         return;
       }
@@ -225,7 +227,7 @@ function registerSocketHandlers(io) {
               {
                 type: 'VIBE_MESSAGE',
                 sessionId,
-                senderId: message.sender,
+                senderId: userId,
               }
             );
             logger.info('Vibe Expo push sent', { toUserId, sessionId, tokens: tokens.length });
@@ -251,6 +253,7 @@ function registerSocketHandlers(io) {
         from: socket.id,
         message: {
           ...message,
+          sender: userId,
           sessionId,
           receiver: toUserId,
           timestamp: message.timestamp || Date.now(),

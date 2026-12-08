@@ -20,6 +20,7 @@ const initializeEureka = require('./config/eureka');
 
 // Middleware
 const requestLogger = require('./middleware/requestLogger');
+const { authenticateSocket } = require('./middleware/auth');
 
 // Routes & Socket
 const initializeRoutes = require('./routes/index');
@@ -72,6 +73,7 @@ app.use('/', initializeRoutes(io));
  * SOCKET.IO
  * ============================
  */
+io.use(authenticateSocket);
 registerSocketHandlers(io);
 
 /**
